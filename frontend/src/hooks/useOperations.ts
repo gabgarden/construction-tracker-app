@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  enqueueMutation,
+  loadCache,
+  saveCache,
+} from '../services/offlineStore';
+import {
   ActivityDTO,
   EquipmentDTO,
   MaterialBalanceDTO,
@@ -18,6 +23,8 @@ export function useOperations(enabled: boolean, projectId?: string | null) {
   const [movements, setMovements] = useState<MaterialMovementDTO[]>([]);
   const [balances, setBalances] = useState<MaterialBalanceDTO[]>([]);
   const [occurrences, setOccurrences] = useState<OccurrenceDTO[]>([]);
+
+  const cacheScope = projectId ?? 'all';
 
   const reloadAll = useCallback(async () => {
     if (!enabled) return;
@@ -39,10 +46,28 @@ export function useOperations(enabled: boolean, projectId?: string | null) {
       setMovements(m);
       setBalances(b);
       setOccurrences(o);
+      await saveCache(`ops:${cacheScope}`, { r, a, p, e, m, b, o });
     } catch {
-      // ignore offline
+      const cached = await loadCache<{
+        r: RdoDTO[];
+        a: ActivityDTO[];
+        p: ProfessionalDTO[];
+        e: EquipmentDTO[];
+        m: MaterialMovementDTO[];
+        b: MaterialBalanceDTO[];
+        o: OccurrenceDTO[];
+      }>(`ops:${cacheScope}`);
+      if (cached) {
+        setRdos(cached.r);
+        setActivities(cached.a);
+        setProfessionals(cached.p);
+        setEquipments(cached.e);
+        setMovements(cached.m);
+        setBalances(cached.b);
+        setOccurrences(cached.o);
+      }
     }
-  }, [enabled, projectId]);
+  }, [enabled, projectId, cacheScope]);
 
   useEffect(() => {
     void reloadAll();
@@ -58,6 +83,36 @@ export function useOperations(enabled: boolean, projectId?: string | null) {
     occurrences,
     reloadAll,
     createRdo: async (payload: Record<string, unknown>) => {
+      if (!navigator.onLine) {
+        await enqueueMutation({
+          url: '/api/rdos',
+          method: 'POST',
+          bodyJson: JSON.stringify(payload),
+        });
+        const optimistic: RdoDTO = {
+          id: `offline-${Date.now()}`,
+          projectId: String(payload.projectId ?? ''),
+          reportNumber: rdos.length + 1,
+          referenceDate: String(payload.referenceDate ?? new Date().toISOString().slice(0, 10)),
+          authorId: 'offline',
+          authorName: 'Modo Offline',
+          status: 'DRAFT',
+          weather: payload.weather as any,
+          workHours: payload.workHours as any,
+          laborEntries: (payload.laborEntries as any) ?? [],
+          equipmentEntries: (payload.equipmentEntries as any) ?? [],
+          activityEntries: (payload.activityEntries as any) ?? [],
+          generalNotes: (payload.generalNotes as string) ?? null,
+          approvedBy: null,
+          approvedAt: null,
+          rejectionReason: null,
+          version: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        setRdos((prev) => [optimistic, ...prev]);
+        return;
+      }
       await operationalService.createRdo(payload);
       await reloadAll();
     },
@@ -78,6 +133,21 @@ export function useOperations(enabled: boolean, projectId?: string | null) {
       await reloadAll();
     },
     updateActivity: async (id: string, payload: Record<string, unknown>) => {
+      if (!navigator.onLine) {
+        await enqueueMutation({
+          url: `/api/activities/${id}`,
+          method: 'PUT',
+          bodyJson: JSON.stringify(payload),
+        });
+        setActivities((prev) =>
+          prev.map((a) =>
+            a.id === id
+              ? { ...a, percentComplete: Number(payload.percentComplete ?? a.percentComplete) }
+              : a
+          )
+        );
+        return;
+      }
       await operationalService.updateActivity(id, payload);
       await reloadAll();
     },
@@ -94,6 +164,30 @@ export function useOperations(enabled: boolean, projectId?: string | null) {
       await reloadAll();
     },
     createOccurrence: async (payload: Record<string, unknown>) => {
+      if (!navigator.onLine) {
+        await enqueueMutation({
+          url: '/api/occurrences',
+          method: 'POST',
+          bodyJson: JSON.stringify(payload),
+        });
+        const optimistic: OccurrenceDTO = {
+          id: `offline-${Date.now()}`,
+          projectId: String(payload.projectId ?? ''),
+          rdoId: null,
+          title: String(payload.title ?? ''),
+          description: String(payload.description ?? ''),
+          category: String(payload.category ?? 'EXECUTION'),
+          severity: (payload.severity as any) ?? 'MEDIUM',
+          status: 'OPEN',
+          reportedBy: 'Modo Offline',
+          assignedTo: null,
+          occurredAt: new Date().toISOString(),
+          resolvedAt: null,
+          version: 1,
+        };
+        setOccurrences((prev) => [optimistic, ...prev]);
+        return;
+      }
       await operationalService.createOccurrence(payload);
       await reloadAll();
     },
